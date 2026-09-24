@@ -1,0 +1,128 @@
+server:
+  listen: ":8080"
+  enable_h2c: true
+  read_header_timeout: 5s
+  idle_timeout: 60s
+  shutdown_timeout: 30s
+  drain_delay: 2s
+  max_concurrent: 10000
+  access_log_buffer: 4096
+
+admin:
+  listen: ":9090"
+
+redis:
+  enabled: true
+  addr: "127.0.0.1:6379"
+  db: 0
+
+logging:
+  level: info
+  format: json
+
+plugins:
+  - name: requestlog
+  - name: cors
+    config:
+      allow_origins: ["*"]
+      allow_methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
+      allow_headers: ["Authorization", "Content-Type", "X-API-Key"]
+
+upstreams:
+  - name: users
+    strategy: weighted
+    backends:
+      - url: http://127.0.0.1:9001
+        weight: 2
+      - url: http://127.0.0.1:9002
+        weight: 1
+    health:
+      path: /healthz
+      interval: 2s
+      timeout: 1s
+      healthy_threshold: 2
+      unhealthy_threshold: 3
+    proxy:
+      timeout: 10s
+      retries: 1
+      max_idle_conns_per_host: 100
+      force_http2: true
+
+  - name: orders
+    strategy: round_robin
+    backends:
+      - url: http://127.0.0.1:9003
+    health:
+      path: /healthz
+      interval: 2s
+    proxy:
+      timeout: 15s
+      retries: 2
+
+routes:
+  - name: users-api
+    priority: 10
+    match:
+      path: /api/users/*
+      methods: [GET, POST, PUT, DELETE]
+    upstream: users
+    strip_prefix: /api
+    plugins:
+      - name: auth_jwt
+        config:
+          algorithm: HS256
+          secret: "dev-secret-change-me"
+          issuer: "api-gw"
+          audience: "users"
+          required_scopes: ["users:read"]
+      - name: ratelimit
+        config:
+          rate: 50
+          burst: 100
+          key: jwt_sub
+          fail_open: true
+      - name: cache
+        config:
+          ttl: 30s
+          store: memory
+          vary: ["Authorization"]
+      - name: transform
+        config:
+          request:
+            headers_set:
+              X-Gateway: api-gw
+            path_strip_prefix: /users
+          response:
+            headers_set:
+              X-Served-By: api-gw
+
+  - name: orders-api
+    priority: 10
+    match:
+      path: /api/orders/*
+      methods: [GET, POST]
+      headers:
+        X-API-Version: "1"
+    upstream: orders
+    strip_prefix: /api
+    plugins:
+      - name: auth_apikey
+        config:
+          header: X-API-Key
+          keys:
+            # SHA-256 of "demo-key"
+            - hash: "c48a01f49fd0f2cc404bc3cbbc80e91457a3d41bb429a695243de4c61794155c"
+              name: demo
+              scopes: ["orders:read"]
+      - name: ratelimit
+        config:
+          rate: 20
+          burst: 40
+          key: api_key
+
+  - name: public-health
+    priority: 100
+    match:
+      path: /public/status
+      methods: [GET]
+    upstream: users

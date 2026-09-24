@@ -1,0 +1,43 @@
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+
+  backend-a:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["-name", "backend-a", "-addr", ":9001"]
+    expose:
+      - "9001"
+
+  backend-b:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["-name", "backend-b", "-addr", ":9001"]
+    expose:
+      - "9001"
+
+  backend-c:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["-name", "backend-c", "-addr", ":9001"]
+    expose:
+      - "9001"
+
+  gateway:
+    build: .
+    ports:
+      - "8080:8080"
+      - "9090:9090"
+    volumes:
+      - ./configs/gateway.docker.yaml:/configs/gateway.yaml:ro
+    depends_on:
+      - redis
+      - backend-a
+      - backend-b
+      - backend-c
+    command: ["-config", "/configs/gateway.yaml"]
